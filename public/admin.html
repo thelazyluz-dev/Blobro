@@ -536,6 +536,27 @@
         if (timer) clearInterval(timer);
       }
 
+      // Poll the dashboard on a SLOW cadence, and ONLY while the tab is
+      // actually visible. Every refresh scans whole tables (top players, all
+      // nicknames, counts), so a fast always-on poll — it was 30s, and it kept
+      // running 24/7 whenever a tab was left open in the background — read
+      // millions of D1 rows a day, enough to blow past Cloudflare's free-tier
+      // daily read cap. 5 minutes while visible, fully paused when hidden, keeps
+      // it far under the limit while staying live enough to watch.
+      const REFRESH_MS = 5 * 60_000;
+      function armAutoRefresh() {
+        if (timer) clearInterval(timer);
+        timer = setInterval(() => { if (!document.hidden) refresh(); }, REFRESH_MS);
+      }
+      document.addEventListener('visibilitychange', () => {
+        if (document.hidden) {
+          if (timer) { clearInterval(timer); timer = 0; }
+        } else if (sessionStorage.getItem(KEY)) {
+          refresh();
+          armAutoRefresh();
+        }
+      });
+
       async function refresh() {
         if (!sessionStorage.getItem(KEY)) return showLogin();
         try {
@@ -561,8 +582,7 @@
           render(d);
           void refreshBarred();
           void refreshPlayers();
-          if (timer) clearInterval(timer);
-          timer = setInterval(refresh, 30_000);
+          armAutoRefresh();
         } catch (e) {
           sessionStorage.removeItem(KEY);
           $('loginErr').textContent = e.message;
@@ -578,7 +598,7 @@
       if (sessionStorage.getItem(KEY)) {
         showDash();
         refresh();
-        timer = setInterval(refresh, 30_000);
+        armAutoRefresh();
       }
     </script>
   </body>

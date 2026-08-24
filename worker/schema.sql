@@ -68,6 +68,9 @@ CREATE TABLE IF NOT EXISTS users (
 CREATE INDEX IF NOT EXISTS idx_users_email ON users (email);
 CREATE INDEX IF NOT EXISTS idx_users_google_sub ON users (google_sub);
 CREATE UNIQUE INDEX IF NOT EXISTS idx_users_ref_code ON users (ref_code);
+-- The dashboard's player list reads `... FROM users ORDER BY created DESC
+-- LIMIT 100` on every refresh; without this it sorts the whole users table.
+CREATE INDEX IF NOT EXISTS idx_users_created ON users (created DESC);
 
 -- One row per referred account (referee_id PK → counted once, referrer immutable).
 -- `qualified` flips to 1 once the referee shows real play (crosses a small
@@ -156,6 +159,15 @@ CREATE TABLE IF NOT EXISTS saves (
   payload      TEXT    NOT NULL,           -- the sanitized SaveState, JSON-encoded
   updated      INTEGER NOT NULL DEFAULT 0  -- last write, ms since epoch
 );
+
+-- The owner dashboard ranks saves by these two columns
+-- (`ORDER BY lifetime_goo DESC LIMIT 25`, `ORDER BY clicks DESC LIMIT 10`).
+-- Without an index each read SORTS the whole table — and the dashboard polls
+-- on a timer, so those full scans multiplied into millions of D1 rows read a
+-- day (past the free-tier cap). With these, each is a cheap top-N index scan.
+-- Additive, re-runnable (apply_schema), and they never touch existing rows.
+CREATE INDEX IF NOT EXISTS idx_saves_lifetime_goo ON saves (lifetime_goo DESC);
+CREATE INDEX IF NOT EXISTS idx_saves_clicks ON saves (clicks DESC);
 
 -- ────────────────────────────────────────────────────────────────────────
 -- PR 5: save plausibility auditing. ADDITIVE ONLY, same as PR 3a/4 above —
