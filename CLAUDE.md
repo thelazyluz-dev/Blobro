@@ -155,35 +155,63 @@ Owner decisions (do not revisit without asking):
   HMAC keys are extractable; the real defence is server re-simulation plus
   wall-clock plausibility caps. Never claim more than that.
 
-## Scale & cost (simulated — a model, not a guess)
+## Scale & cost (measured — 2026-08-24)
 
-A Monte-Carlo run over **20,000 daily active users**, driven by the real cadences
-in the code (60s checkpoint save, 20s exit-push throttle, `auth/me` + `save` GET
-per load, event-driven leaderboard, `rankPayload` = 3 range `COUNT`s + 1 total
-per open). Re-run it (`node scripts/scale-cost-sim.mjs`) before quoting numbers —
-they move with the cadences and the assumptions written at the top of that file.
+The per-request D1 numbers below are **measured, not simulated**: the report at
+`worker/test/d1-cost.report.ts` runs the real Worker inside Miniflare against a
+seeded D1 and records every statement's `meta.rows_read` / `meta.rows_written` —
+the same counters D1 bills on, index writes included. Re-run after touching a
+hot path (`cd worker && npx vitest run --config vitest.cost.config.ts`), then
+re-derive the totals with `node scripts/d1-free-tier.mjs <dau> <minutesPerDay>`.
+The older Monte-Carlo (`scripts/scale-cost-sim.mjs`) still models the request
+mix, but its D1 figures predate both the histogram and the per-checkpoint board
+refresh — do not quote them.
 
-- **Load:** ~17M Worker requests/mo, ~12M D1 writes/mo, ~20B D1 rows read/mo.
-- **Infra ≈ $7/mo** — Workers Paid $5 + ~$2 request overage; D1 stays within the
-  included allowance. The owner's "~$5/mo at scale" estimate held.
+Free tier: **5M rows read/day, 100k rows written/day** (D1) and **100k
+requests/day** (Workers). Paid is $5/mo + 25B reads and 50M writes/mo included,
+then **$1 per million rows written** (reads are ~free at $0.001/M) — so at scale
+it is the WRITES that cost money, not the reads.
+
+Measured, per request, with 5,000 rows on the board:
+
+| path | rows read | rows written |
+|---|---|---|
+| `PUT /save` (60s checkpoint) | **13 + one per audit row** (666 @ 900 rows) | **10** |
+| `POST /submit` (board open) | 6 + the same audit scan (+~2 per board row × 3 if the histograms are cold) | 4 |
+| `GET /save`, `GET /auth/me` | 3 each | 0 |
+| `GET /boards` | 165 on a miss, 0 on a hit (30s per isolate) | 0 |
+| `GET /rank` | 2 on a histogram hit, ~2 per board row on a miss (60s per isolate) | 0 |
+| hourly housekeeping cron | one per retained `ok = 1` audit row | 0 |
+
+- **Free-tier ceiling ≈ 100 DAU** at 30 min/day — reads bind first (~97), then
+  writes (~320), then Worker requests (~750). It is NOT the 2–3k DAU this file
+  used to claim; two hot paths landed since.
+- **~$165/mo at 20k DAU** (30 min/day), almost entirely the D1 **write** overage
+  (187M rows written/mo vs 50M included). At 60 min/day it is ~$400/mo. "It must
+  not cost money" does not currently hold past a few hundred players.
+- **Reads grow with the SQUARE of play time.** `isBarredFromBoard` range-scans
+  every audit row the account has since `SUBMIT_ENFORCE_SINCE`
+  (`SEARCH save_audit USING INDEX idx_save_audit_user_created`), and since
+  fa71caa it runs on **every checkpoint**, not just on `/submit`. Audit rows are
+  themselves one per checkpoint, retained 30 days — so a 30 min/day player pays
+  ~900 rows read per minute of play, and a 60 min/day player pays ~1,800 twice as
+  often. That single query is ~98% of the Worker's reads.
+- **The hourly sweep scans the whole audit table.** `idx_save_audit_ok` is on
+  `ok` alone, so `WHERE ok = 1 AND created < cutoff` walks every retained clean
+  row (measured: 1,802 reads with 1,800 rows and nothing to delete) — 24× a day,
+  ~28% of reads at scale.
+- **Writes: 10 per checkpoint**, from four tables — `saves` (1), `save_audit`
+  (4: row + 2 indexes + the AUTOINCREMENT counter), `activity` (1), `scores`
+  (4: row + 3 board indexes). Index writes are billed, which is why one logical
+  save costs ten.
 - **Ad revenue** (rewarded, child-directed, non-personalised, ~70% fill):
-  ~$2.4k–$7.2k/mo. This is the **least certain** number — child-directed inventory
-  pays less and fills worse; budget on the low end, not the middle.
-- **Free-tier ceiling ≈ 2–3k DAU** (requests/writes/reads hit it first, and the
-  leaderboard's `COUNT`s exhaust the free D1 read budget early). Past that,
-  Workers Paid covers you comfortably to ~25k DAU.
+  ~$2.4k–$7.2k/mo at 20k DAU. Still the **least certain** number — child-directed
+  inventory pays less and fills worse; budget on the low end.
 - **Runs smoothly at 20k:** edge Workers + a SW-cached static PWA mean peak is
-  ~tens of requests/sec and ~10GB/mo Pages egress — nowhere near any limit.
-- **~~The one thing to fix before ~25–30k DAU~~ — DONE:** the per-player rank
-  `COUNT`s were the hot path; they're now a **once-a-minute score histogram**
-  (`approxRank` in `index.ts`, see Architecture above) — reads only, zero writes.
-  The trap we deliberately avoided: recompute-and-write every player's rank each
-  minute (~650M writes/mo ≈ **$600/mo**). NB: the load numbers above predate this
-  fix (the sim still models `rankPayload` as range `COUNT`s), so real D1
-  rows-read at scale are now **well below** the ~20B/mo quoted — re-derive with
-  the histogram if you need a current figure.
-- Reminder: D1 bills **rows read** = rows a query *scans*. `COUNT(*)` over the
-  board scans the whole table — which is exactly why the total is cached (above).
+  ~tens of requests/sec and ~10GB/mo Pages egress — nowhere near any limit. The
+  problem is the bill, not the throughput.
+- Reminder: D1 bills **rows read** = rows a query *scans*, and **rows written**
+  counts every index entry too.
 
 ## Product rules (these came from the owner — don't quietly change them)
 
