@@ -23,13 +23,14 @@ import { playMilestone } from '../audio/sfx';
 import { fetchBoards, hasGlobalLeaderboard, playerName, submitScore, type GlobalEntry, type Metric } from '../net/leaderboard';
 import { pushCheckpoint, useGame } from '../store';
 
-const POLL_MS = 20_000;
-// After we CLAIM #1 (submit), the /boards cache can lag ~30s and still show the
-// old leader. Hold #1 only within this window after a claim so a stale board
-// doesn't read as "I lost it" — but NOT indefinitely: on a fresh session (no
-// recent claim) we trust the board, so a demotion that happened while away is
-// surfaced on entry instead of being masked by an old local score.
-const CLAIM_GRACE_MS = 45_000;
+const POLL_MS = 60_000;
+// After we CLAIM #1 (submit), the /boards cache can lag ~120s (BOARDS_TTL_MS)
+// and still show the old leader. Hold #1 only within this window after a claim
+// so a stale board doesn't read as "I lost it" — sized to comfortably exceed
+// that cache lag. But NOT indefinitely: on a fresh session (no recent claim) we
+// trust the board, so a demotion that happened while away is surfaced on entry
+// instead of being masked by an old local score.
+const CLAIM_GRACE_MS = 150_000;
 const METRICS: Metric[] = ['goo', 'clicks', 'cpm'];
 const CATEGORY_HE: Record<Metric, string> = { goo: 'גּוּ', clicks: 'לְחִיצוֹת', cpm: 'מְהִירוּת' };
 

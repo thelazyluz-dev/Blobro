@@ -369,7 +369,7 @@ describe('GET /boards — all three top-10 lists in one cached call', () => {
 
     const res = await call('/boards');
     expect(res.status).toBe(200);
-    expect(res.headers.get('Cache-Control')).toBe('public, max-age=30');
+    expect(res.headers.get('Cache-Control')).toBe('public, max-age=120');
     const body = (await res.json()) as Record<string, Array<{ name: string; score: number }>>;
     for (const k of ['goo', 'clicks', 'cpm']) expect(Array.isArray(body[k])).toBe(true);
     // The player we just seeded leads the goo board.
